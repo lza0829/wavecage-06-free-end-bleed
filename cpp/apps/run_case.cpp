@@ -1,6 +1,7 @@
 #include "wavecage/casebook.hpp"
 #include "wavecage/runner.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -12,8 +13,19 @@ static constexpr bool kAsanBuild = false;
 #endif
 
 static void print_kv(const wavecage::RunReport& r, const wavecage::CaseSpec& c) {
+  const bool free_right = c.boundary == wavecage::Boundary::FreeRight;
+  const bool has_right = r.final_u.size() >= 2;
+  const double u_last = has_right ? r.final_u[r.final_u.size() - 2] : 0.0;
+  const double u_ghost = has_right ? r.final_u.back() : 0.0;
+  // 右端谐调：固定端鬼点须为 0，松弛端鬼点须与末内点镜像相等。
+  const bool right_consistent =
+      has_right && (free_right ? std::abs(u_ghost - u_last) <= 1e-12
+                               : std::abs(u_ghost) <= 1e-12);
   std::cout << "工况编号=" << r.case_id << "\n";
   std::cout << "工况标题=" << c.title_zh << "\n";
+  std::cout << "边界=" << (free_right ? "右端松弛" : "两端固定") << "\n";
+  std::cout << "右端谐调=" << (right_consistent ? "是" : "否") << "\n";
+  std::cout << "右端鬼点=" << u_ghost << "\n";
   std::cout << "总通过=" << (r.overall_ok ? "是" : "否") << "\n";
   std::cout << "空间步=" << r.dx << "\n";
   std::cout << "时间步=" << r.dt << "\n";

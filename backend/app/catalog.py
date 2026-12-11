@@ -22,6 +22,7 @@ DRILLS = [
         "工况": "sine_safe",
         "要安检": False,
         "期望总通过": True,
+        "期望稳定比通过": True,
     },
     {
         "编号": "drill_hot_cfl",
@@ -39,6 +40,8 @@ DRILLS = [
         "工况": "sine_safe",
         "要安检": False,
         "期望总通过": True,
+        "期望对照通过": True,
+        "期望能量通过": True,
     },
     {
         "编号": "drill_asan_clean",
@@ -47,6 +50,7 @@ DRILLS = [
         "工况": "sine_safe",
         "要安检": True,
         "期望总通过": True,
+        "期望对照通过": True,
         "期望安检净": True,
     },
     {
@@ -65,5 +69,6 @@ DRILLS = [
         "工况": "fine_mesh",
         "要安检": False,
         "期望总通过": True,
+        "期望能量通过": True,
     },
 ]

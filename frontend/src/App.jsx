@@ -67,35 +67,69 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [drillResult, setDrillResult] = useState(null);
-
-  const solve = last?.最近求解;
-  const asan = last?.最近安检;
-  const samples = solve?.位移抽样 || [];
-  const path = useMemo(() => wavePath(samples), [samples]);
+  const [evidence, setEvidence] = useState({ 红态: null, 绿态: null });
+  const [evidenceLog, setEvidenceLog] = useState([]);
 
   const currentCase = useMemo(
     () => (catalog.工况 || []).find((c) => c.编号 === caseId),
     [catalog, caseId],
   );
+  // 只认当前所选工况自己的结果；工况不匹配时一律不落屏，杜绝跨工况串扰。
+  const rawSolve = last?.最近求解;
+  const solve = rawSolve && rawSolve.工况编号 === caseId ? rawSolve : null;
+  const rawAsan = last?.最近安检;
+  const asan = rawAsan && rawAsan.工况编号 === caseId ? rawAsan : null;
+  const samples = solve?.位移抽样 || [];
+  const path = useMemo(() => wavePath(samples), [samples]);
 
-  const refresh = useCallback(async () => {
-    setErr("");
-    const [st, cat, lt, ex] = await Promise.all([
-      api("/api/status"),
-      api("/api/catalog"),
-      api("/api/last"),
-      api("/api/export"),
+  const loadCase = useCallback(async (cid) => {
+    const [lt, ex] = await Promise.all([
+      api(`/api/last?case=${encodeURIComponent(cid)}`),
+      api(`/api/export?case=${encodeURIComponent(cid)}`),
     ]);
-    setStatus(st);
-    setCatalog(cat);
     setLast(lt);
     setGates(lt.门闩);
     setExportText(ex.文本 || "");
   }, []);
 
+  const refresh = useCallback(
+    async (cid = caseId) => {
+      setErr("");
+      const [st, cat] = await Promise.all([api("/api/status"), api("/api/catalog")]);
+      setStatus(st);
+      setCatalog(cat);
+      await loadCase(cid);
+    },
+    [caseId, loadCase],
+  );
+
+  const loadEvidence = useCallback(async () => {
+    const r = await api("/api/evidence");
+    setEvidenceLog(r.凭证 || []);
+  }, []);
+
   useEffect(() => {
     refresh().catch((e) => setErr(String(e.message || e)));
-  }, [refresh]);
+    loadEvidence().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pickCase = async (cid) => {
+    setCaseId(cid);
+    setErr("");
+    try {
+      // 切册时同步落选中态，再按该工况自身快照回读；不沿用上一工况的任何读数。
+      const r = await api("/api/select", {
+        method: "POST",
+        body: JSON.stringify({ 编号: cid }),
+      });
+      setLast({ 最近求解: r.最近求解, 最近安检: r.最近安检 });
+      setGates(r.门闩);
+      await refresh(cid);
+    } catch (e) {
+      setErr(String(e.message || e));
+    }
+  };
 
   const runSolve = async () => {
     setBusy(true);
@@ -105,8 +139,9 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ 编号: caseId }),
       });
+      setLast({ 最近求解: r.最近求解, 最近安检: r.最近安检 });
       setGates(r.门闩);
-      await refresh();
+      await refresh(caseId);
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -122,8 +157,9 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ 编号: caseId }),
       });
+      setLast({ 最近求解: r.最近求解, 最近安检: r.最近安检 });
       setGates(r.门闩);
-      await refresh();
+      await refresh(caseId);
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -140,8 +176,25 @@ export default function App() {
         body: JSON.stringify({ 编号: drillId }),
       });
       setDrillResult(r);
-      setGates(r.门闩);
-      await refresh();
+      await refresh(caseId);
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const writeEvidence = async (label) => {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api("/api/evidence", {
+        method: "POST",
+        body: JSON.stringify({ 编号: caseId, 标签: label }),
+      });
+      setEvidence((s) => ({ ...s, [label]: r }));
+      setExportText(r.文本 || "");
+      await loadEvidence();
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -158,6 +211,9 @@ export default function App() {
       ? Math.min(1, 1 - Math.min(1, Number(solve.最大对照误差) * 40))
       : 0;
 
+  const titleMismatch =
+    solve && status?.当前工况 && status.当前工况.编号 !== solve.工况编号;
+
   return (
     <div className="lab">
       <aside className="rail">
@@ -173,7 +229,7 @@ export default function App() {
               <button
                 type="button"
                 className={caseId === c.编号 ? "on" : ""}
-                onClick={() => setCaseId(c.编号)}
+                onClick={() => pickCase(c.编号)}
               >
                 <span className="t">{c.标题}</span>
                 <span className="s">
@@ -191,14 +247,30 @@ export default function App() {
           <button type="button" className="ghost" disabled={busy} onClick={runAsan}>
             净化安检
           </button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => refresh()}>
+          <button
+            type="button"
+            className="ghost"
+            disabled={busy}
+            onClick={() => refresh(caseId).catch((e) => setErr(String(e.message || e)))}
+          >
             重读弦况
+          </button>
+        </div>
+
+        <div className="rail-actions">
+          <button type="button" className="ghost" disabled={busy} onClick={() => writeEvidence("红态")}>
+            导出红态凭证
+          </button>
+          <button type="button" className="ghost" disabled={busy} onClick={() => writeEvidence("绿态")}>
+            导出绿态凭证
           </button>
         </div>
 
         <div className="rail-meta">
           求解 {status?.求解次数 ?? 0} · 安检 {status?.安检次数 ?? 0} · 演练{" "}
           {status?.演练次数 ?? 0}
+          <br />
+          当前生效：{status?.当前工况?.标题 || "—"}（{status?.当前工况?.边界 || "—"}）
           <br />
           普通二进制 {status?.普通二进制就绪 ? "就绪" : "缺"} · 净化二进制{" "}
           {status?.净化二进制就绪 ? "就绪" : "缺"}
@@ -209,7 +281,10 @@ export default function App() {
         <div className="bench-head">
           <div>
             <h2>{currentCase?.标题 || "未选工况"}</h2>
-            <p>{currentCase?.说明 || "从左侧弦册点选一条弦。"}</p>
+            <p>
+              {currentCase?.说明 || "从左侧弦册点选一条弦。"}
+              {currentCase?.边界 ? ` · 边界：${currentCase.边界}` : ""}
+            </p>
           </div>
           <div className="bench-actions">
             <button
@@ -217,7 +292,7 @@ export default function App() {
               className="ghost"
               disabled={busy}
               onClick={async () => {
-                const ex = await api("/api/export");
+                const ex = await api(`/api/export?case=${encodeURIComponent(caseId)}`);
                 setExportText(ex.文本 || "");
               }}
             >
@@ -227,11 +302,21 @@ export default function App() {
         </div>
 
         {err ? <div className="err">{err}</div> : null}
+        {titleMismatch ? (
+          <div className="err">
+            当前选中工况与后端生效工况不一致：页面 {solve.工况编号} / 后端{" "}
+            {status.当前工况.编号}
+          </div>
+        ) : null}
 
         <div className="string-stage">
           <div className="cap">
             <span>弦床 · 位移轮廓</span>
-            <span>{solve ? `格点抽样 ${samples.length}` : "尚未推进"}</span>
+            <span>
+              {solve
+                ? `工况 ${solve.工况编号} · 边界 ${solve.边界 || "—"} · 抽样 ${samples.length}`
+                : "尚未推进"}
+            </span>
           </div>
           <svg className="wave-svg" viewBox="0 0 640 140" preserveAspectRatio="none">
             <line className="axis" x1="0" y1="70" x2="640" y2="70" />
@@ -291,7 +376,10 @@ export default function App() {
           ok={g.求解耗时 ? !!g.求解耗时.通过 : solve ? !!solve.耗时通过 : null}
           ratio={solve ? 0.7 : 0}
         />
-        <div className="note" style={{ background: "transparent", color: "#93a0b8", borderColor: "#3a7a5c" }}>
+        <div
+          className="note"
+          style={{ background: "transparent", color: "#93a0b8", borderColor: "#3a7a5c" }}
+        >
           {asan?.安检说明 || "安检未跑。闸列与弦床同轮对照。"}
         </div>
       </aside>
@@ -319,7 +407,8 @@ export default function App() {
           {drillResult ? (
             <>
               <p className="note" style={{ marginTop: "0.5rem" }}>
-                「{drillResult.演练?.标题}」{drillResult.演练通过 ? "通过" : "未过"}
+                「{drillResult.演练?.标题}」·工况{" "}
+                {drillResult.求解?.工况编号 || "—"} · {drillResult.演练通过 ? "通过" : "未过"}
               </p>
               <ul className="checks">
                 {(drillResult.核对 || []).map((k) => (
@@ -334,6 +423,18 @@ export default function App() {
         <section>
           <h3>弦况摘要</h3>
           <pre>{exportText || "摘要空。求解或写出后显示纯文本行。"}</pre>
+          {evidence.红态 || evidence.绿态 ? (
+            <p className="note" style={{ margin: "0.35rem 0 0" }}>
+              红态凭证：{evidence.红态?.时刻 || "—"}（{evidence.红态?.工况标题 || "—"}）
+              <br />
+              绿态凭证：{evidence.绿态?.时刻 || "—"}（{evidence.绿态?.工况标题 || "—"}）
+            </p>
+          ) : null}
+          {evidenceLog.length ? (
+            <p className="note" style={{ margin: "0.35rem 0 0", opacity: 0.75 }}>
+              已留存凭证 {evidenceLog.length} 份 · 末件 {evidenceLog[evidenceLog.length - 1]?.时刻}
+            </p>
+          ) : null}
         </section>
       </footer>
     </div>
